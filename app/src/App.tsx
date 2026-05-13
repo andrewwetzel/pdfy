@@ -2,7 +2,60 @@ import { useState, useRef, useEffect } from "react";
 import { PDFViewer, PDFViewerHandle } from "./components/PDFViewer";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
+import { FilePlus, FileText } from "lucide-react";
 import "./App.css";
+
+interface RecentDoc {
+    path: string;
+    name: string;
+    timestamp: number;
+}
+
+function RecentDocuments({ docs, onSelect, onBrowse }: { docs: RecentDoc[], onSelect: (path: string) => void, onBrowse: () => void }) {
+   return (
+      <div className="flex-1 flex flex-col items-center justify-center bg-zinc-50 p-8 h-full">
+         <div className="max-w-2xl w-full">
+            <div className="text-center mb-10">
+               <h1 className="text-4xl font-light text-zinc-800 mb-4">PDFy Engine</h1>
+               <p className="text-zinc-500 mb-8">A fast, bloatless native PDF Editor.</p>
+               <button 
+                  onClick={onBrowse}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3 rounded-lg font-medium transition-colors shadow-sm inline-flex items-center space-x-2"
+               >
+                  <FilePlus size={20} />
+                  <span>Open Document...</span>
+               </button>
+            </div>
+
+            {docs.length > 0 && (
+               <div>
+                  <h2 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider mb-4">Recent Documents</h2>
+                  <div className="bg-white border border-zinc-200 rounded-xl shadow-sm overflow-hidden">
+                     {docs.map((doc, idx) => (
+                        <div 
+                           key={doc.path} 
+                           onClick={() => onSelect(doc.path)}
+                           className={`p-4 hover:bg-zinc-50 cursor-pointer flex items-center justify-between transition-colors ${idx !== docs.length - 1 ? 'border-b border-zinc-100' : ''}`}
+                        >
+                           <div className="flex items-center space-x-3 overflow-hidden">
+                              <FileText className="text-zinc-400 shrink-0" size={20} />
+                              <div className="truncate">
+                                 <h3 className="text-zinc-800 font-medium truncate">{doc.name}</h3>
+                                 <p className="text-zinc-400 text-xs truncate">{doc.path}</p>
+                              </div>
+                           </div>
+                           <div className="text-xs text-zinc-400 shrink-0 ml-4">
+                              {new Date(doc.timestamp).toLocaleDateString()}
+                           </div>
+                        </div>
+                     ))}
+                  </div>
+               </div>
+            )}
+         </div>
+      </div>
+   );
+}
 
 function OutlineItem({ item, onNavigate }: { item: any, onNavigate: (dest: any) => void }) {
     if (!item) return null;
@@ -30,7 +83,26 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
+  const [recentDocs, setRecentDocs] = useState<RecentDoc[]>([]);
   const pdfViewerRef = useRef<PDFViewerHandle>(null);
+
+  useEffect(() => {
+     const saved = localStorage.getItem('pdfy-recent-docs');
+     if (saved) {
+         try {
+             setRecentDocs(JSON.parse(saved));
+         } catch(e) {}
+     }
+  }, []);
+
+  const updateRecentDocs = (path: string, name: string) => {
+     setRecentDocs(prev => {
+         const filtered = prev.filter(d => d.path !== path);
+         const next = [{ path, name, timestamp: Date.now() }, ...filtered].slice(0, 10);
+         localStorage.setItem('pdfy-recent-docs', JSON.stringify(next));
+         return next;
+     });
+  };
 
   useEffect(() => {
     const handleGlobalClick = () => setActiveMenu(null);
@@ -64,6 +136,30 @@ function App() {
     }
   };
 
+  const loadPdfFromPath = async (filePath: string) => {
+    setError(null);
+    setOutline([]);
+    const name = filePath.split('/').pop() || filePath;
+    setFileName(name);
+    
+    try {
+      const bytes: number[] = await invoke('read_pdf_bytes', { path: filePath });
+      const uint8 = new Uint8Array(bytes);
+      const blob = new Blob([uint8], { type: 'application/pdf' });
+      const blobUrl = URL.createObjectURL(blob);
+      
+      if (pdfUrl && pdfUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(pdfUrl);
+      }
+      
+      setPdfUrl(blobUrl);
+      updateRecentDocs(filePath, name);
+    } catch (err: any) {
+      console.error("Failed to read PDF bytes:", err);
+      setError(`Failed to load PDF: ${err}`);
+    }
+  };
+
   const handleOpenFile = async () => {
     try {
       const selected = await open({
@@ -75,27 +171,7 @@ function App() {
       });
       
       if (typeof selected === 'string') {
-        setError(null);
-        setOutline([]);
-        setFileName(selected.split('/').pop() || selected);
-        
-        try {
-          // Read raw bytes from Rust backend (intent-based architecture)
-          const bytes: number[] = await invoke('read_pdf_bytes', { path: selected });
-          const uint8 = new Uint8Array(bytes);
-          const blob = new Blob([uint8], { type: 'application/pdf' });
-          const blobUrl = URL.createObjectURL(blob);
-          
-          // Revoke previous blob URL if any
-          if (pdfUrl && pdfUrl.startsWith('blob:')) {
-            URL.revokeObjectURL(pdfUrl);
-          }
-          
-          setPdfUrl(blobUrl);
-        } catch (err: any) {
-          console.error("Failed to read PDF bytes:", err);
-          setError(`Failed to load PDF: ${err}`);
-        }
+        await loadPdfFromPath(selected);
       }
     } catch (err) {
       console.error("Failed to open file dialog", err);
@@ -192,22 +268,28 @@ function App() {
       )}
 
       {/* Main Content Area */}
-      <main className="flex-1 flex overflow-hidden">
-        {/* Sidebar for Outline */}
-        <aside className="w-64 bg-white border-r border-zinc-200 flex flex-col pt-4 px-2 hidden sm:flex shrink-0 shadow-sm z-20">
-            <h2 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-2 px-2">Outline</h2>
-            <div className="flex-1 overflow-auto overflow-x-hidden p-1">
-                {!pdfUrl && <p className="text-sm text-zinc-400 italic px-2">Open a file to view outline.</p>}
-                {pdfUrl && outline.length === 0 && <p className="text-sm text-zinc-400 italic px-2">No outline found.</p>}
-                {outline.map((item, idx) => <OutlineItem key={idx} item={item} onNavigate={handleNavigate} />)}
-            </div>
-        </aside>
+      {pdfUrl ? (
+        <main className="flex-1 flex overflow-hidden">
+          {/* Sidebar for Outline */}
+          <aside className="w-64 bg-white border-r border-zinc-200 flex flex-col pt-4 px-2 hidden sm:flex shrink-0 shadow-sm z-20">
+              <h2 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-2 px-2">Outline</h2>
+              <div className="flex-1 overflow-auto overflow-x-hidden p-1">
+                  {!pdfUrl && <p className="text-sm text-zinc-400 italic px-2">Open a file to view outline.</p>}
+                  {pdfUrl && outline.length === 0 && <p className="text-sm text-zinc-400 italic px-2">No outline found.</p>}
+                  {outline.map((item, idx) => <OutlineItem key={idx} item={item} onNavigate={handleNavigate} />)}
+              </div>
+          </aside>
 
-        {/* PDF Viewer */}
-        <section className="flex-1 relative bg-zinc-50 flex flex-col h-full overflow-hidden">
-          <PDFViewer url={pdfUrl} onOutlineLoaded={setOutline} ref={pdfViewerRef} />
-        </section>
-      </main>
+          {/* PDF Viewer */}
+          <section className="flex-1 relative bg-zinc-50 flex flex-col h-full overflow-hidden">
+            <PDFViewer url={pdfUrl} onOutlineLoaded={setOutline} ref={pdfViewerRef} />
+          </section>
+        </main>
+      ) : (
+        <main className="flex-1 flex overflow-hidden">
+           <RecentDocuments docs={recentDocs} onSelect={loadPdfFromPath} onBrowse={handleOpenFile} />
+        </main>
+      )}
     </div>
   );
 }
